@@ -56,14 +56,14 @@ void main() {
   float cost = min(v_cost.x + along, v_cost.y + (v_len - along));
   if (cost > u_budget) discard;
   float k = clamp(cost / max(u_budget, 1.0), 0.0, 1.0);
-  // white-hot near the pin, warm gold through the middle, amber at the edge
-  vec3 near = vec3(1.0, 0.97, 0.88);
-  vec3 mid  = vec3(1.0, 0.80, 0.42);
-  vec3 far  = vec3(1.0, 0.55, 0.20);
+  // bold cobalt near the pin, easing to violet at the edge of reach
+  vec3 near = vec3(0.12, 0.23, 1.0);
+  vec3 mid  = vec3(0.24, 0.39, 1.0);
+  vec3 far  = vec3(0.54, 0.36, 1.0);
   vec3 c = k < 0.45 ? mix(near, mid, k / 0.45) : mix(mid, far, (k - 0.45) / 0.55);
-  // bright rim on the frontier: the last 20 seconds
+  // the last 20 seconds darken toward the outline colour
   float rim = smoothstep(u_budget - 20.0, u_budget, cost);
-  c = mix(c, vec3(1.0, 0.92, 0.7), rim * 0.7);
+  c = mix(c, vec3(0.10, 0.17, 0.72), rim * 0.6);
   float edge = abs(v_side);
   float aa = u_glow > 0.5 ? (1.0 - edge) * (1.0 - edge) : 1.0 - smoothstep(0.55, 1.0, edge);
   color = vec4(c * u_alpha * aa, u_alpha * aa);
@@ -239,7 +239,7 @@ export class ReachLayer {
 
     // soft halo, then crisp core
     gl.uniform1f(this.u.u_width, base * 5);
-    gl.uniform1f(this.u.u_alpha, 0.15);
+    gl.uniform1f(this.u.u_alpha, 0.1);
     gl.uniform1f(this.u.u_glow, 1);
     gl.drawElements(gl.TRIANGLES, this.count * 6, gl.UNSIGNED_INT, 0);
 

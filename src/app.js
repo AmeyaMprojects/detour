@@ -5,13 +5,23 @@ import { rank as rankPlaces, INTENTS, neighbourCounts } from "./rank.js";
 import { WALK_SPEED, MAX_ONE_WAY_MIN, MAX_TOTAL_MIN, CENTER, BOUNDS } from "./config.js";
 
 const CATS = {
-  coffee: { label: "Coffee", color: "#d08a4e", text: "#f2b98a", glyph: "☕" },
-  food: { label: "Food", color: "#ff8a3d", text: "#ffb27f", glyph: "🍴" },
-  drinks: { label: "Drinks", color: "#e0559b", text: "#f59bc6", glyph: "🍸" },
-  parks: { label: "Parks", color: "#34c46a", text: "#7fe0a2", glyph: "🌳" },
-  shops: { label: "Shops", color: "#4f97ff", text: "#9cc4ff", glyph: "🛍" },
-  essentials: { label: "Essentials", color: "#8b95a3", text: "#c5ccd6", glyph: "+" },
-  culture: { label: "Culture", color: "#b077ff", text: "#d2b2ff", glyph: "🏛" },
+  coffee: { label: "Coffee", color: "#a24c12", text: "#8a3f0c", glyph: "☕" },
+  food: { label: "Food", color: "#f04a24", text: "#b02b0b", glyph: "🍴" },
+  drinks: { label: "Drinks", color: "#d81b72", text: "#b0145c", glyph: "🍸" },
+  parks: { label: "Parks", color: "#13994f", text: "#0a6634", glyph: "🌳" },
+  shops: { label: "Shops", color: "#0098b8", text: "#00657a", glyph: "🛍" },
+  essentials: { label: "Essentials", color: "#4b5563", text: "#3b4350", glyph: "+" },
+  culture: { label: "Culture", color: "#7b3fe4", text: "#6a2fd2", glyph: "🏛" },
+};
+
+// Pastel infographic palette: soft flat grounds, one bold cobalt for reach.
+// The full spec and contrast checks live in design/colour-sheet.html.
+const THEME = {
+  ground: "#f4efe7", land: "#efe8f7", water: "#bfe1f6", park: "#c8ecd6",
+  building: "#e4def2", building3d: "#ddd6ee", road: "#ffffff", major: "#fff3d6", casing: "#e2d9cc",
+  label: "#3d3a52", halo: "#ffffff",
+  outline: "#1a2bb8", fill: "#3355ff", rings: "#5b6cff", route: "#16151f",
+  sky: "#cfe3ff", horizon: "#ffd9c2", fog: "#efe7dd",
 };
 
 // words people type that OSM tags spell differently
@@ -108,7 +118,7 @@ async function boot() {
 
   await new Promise((r) => map.on("load", r));
   map.setPadding({ top: 0, bottom: 70, left: 0, right: 0 });
-  darken();
+  paintMap();
   requestAnimationFrame(() => document.body.classList.add("ready"));
   // keep the credits collapsed to the (i) button so they don't cover the UI
   document.querySelector(".maplibregl-ctrl-attrib")?.classList.remove("maplibregl-compact-show");
@@ -124,47 +134,49 @@ async function boot() {
   ui.hint.hidden = false;
 }
 
-// ---------- night look ----------
-function darken() {
+// ---------- pastel map ----------
+function paintMap() {
+  const T = THEME;
   const set = (id, prop, value) => { try { map.setPaintProperty(id, prop, value); } catch {} };
   const hide = (id) => map.setLayoutProperty(id, "visibility", "none");
   for (const l of map.getStyle().layers) {
     const { id, type } = l;
     const src = l["source-layer"];
-    if (type === "background") set(id, "background-color", "#24262b");
+    if (type === "background") set(id, "background-color", T.ground);
     else if (type === "raster") hide(id);
-    else if (id === "water") set(id, "fill-color", "#1a1e25");
-    else if (src === "waterway") set(id, "line-color", "#1a1e25");
+    else if (id === "water") set(id, "fill-color", T.water);
+    else if (src === "waterway") set(id, "line-color", T.water);
     else if (id.startsWith("park") || id === "landcover_wood" || id === "landcover_grass") {
-      if (type === "fill") { set(id, "fill-color", "#26352c"); set(id, "fill-opacity", 0.9); }
+      if (type === "fill") { set(id, "fill-color", T.park); set(id, "fill-opacity", 1); }
       else hide(id);
-    } else if (src === "landuse" || src === "landcover") { if (type === "fill") set(id, "fill-color", "#292b30"); }
+    } else if (src === "landuse" || src === "landcover") { if (type === "fill") set(id, "fill-color", T.land); }
     else if (src === "transportation" && type === "line") {
-      if (/casing|hatching|rail/.test(id)) hide(id);
-      else { set(id, "line-color", /trunk|motorway|secondary/.test(id) ? "#4a4d55" : "#3c3f46"); set(id, "line-opacity", 0.9); }
+      if (/hatching|rail/.test(id)) hide(id);
+      else if (/casing/.test(id)) { set(id, "line-color", T.casing); set(id, "line-opacity", 1); }
+      else { set(id, "line-color", /trunk|motorway|secondary/.test(id) ? T.major : T.road); set(id, "line-opacity", 1); }
     } else if (src === "transportation" && type === "fill") hide(id);
-    else if (id === "building") set(id, "fill-color", "#2f3237");
+    else if (id === "building") set(id, "fill-color", T.building);
     else if (id === "building-3d") {
-      set(id, "fill-extrusion-color", "#3a3d44");
-      set(id, "fill-extrusion-opacity", 0.88);
+      set(id, "fill-extrusion-color", T.building3d);
+      set(id, "fill-extrusion-opacity", 0.55); // see-through so reach streets show between blocks
     } else if (src === "boundary" || src === "aeroway") hide(id);
     else if (type === "symbol") {
       if (/^poi|one_way|shield|airport/.test(id)) hide(id);
       else {
-        set(id, "text-color", "#9a9ea6");
-        set(id, "text-halo-color", "#17191c");
-        set(id, "text-halo-width", 1.2);
+        set(id, "text-color", T.label);
+        set(id, "text-halo-color", T.halo);
+        set(id, "text-halo-width", 1.4);
       }
     }
   }
   if (map.setSky) {
     map.setSky({
-      "sky-color": "#7d8598",
-      "horizon-color": "#f2a45c",
-      "fog-color": "#2b2e35",
-      "sky-horizon-blend": 0.75,
-      "horizon-fog-blend": 0.55,
-      "fog-ground-blend": 0.55,
+      "sky-color": T.sky,
+      "horizon-color": T.horizon,
+      "fog-color": T.fog,
+      "sky-horizon-blend": 0.8,
+      "horizon-fog-blend": 0.6,
+      "fog-ground-blend": 0.6,
     });
   }
 }
@@ -173,24 +185,29 @@ function darken() {
 function setupLayers() {
   const firstSymbol = map.getStyle().layers.find((l) => l.type === "symbol")?.id;
   const empty = { type: "FeatureCollection", features: [] };
-  for (const id of ["contour", "contourInner", "route", "places"]) map.addSource(id, { type: "geojson", data: empty });
+  for (const id of ["contour", "contourFill", "contourInner", "route", "places"]) map.addSource(id, { type: "geojson", data: empty });
 
   layer = new ReachLayer(graph, CENTER);
   map.addLayer(layer, map.getLayer("building-3d") ? "building-3d" : firstSymbol);
 
+  // tinted fill under everything that sits on the ground
+  map.addLayer({
+    id: "contour-fill", type: "fill", source: "contourFill",
+    paint: { "fill-color": THEME.fill, "fill-opacity": 0.16 },
+  }, map.getLayer("building") ? "building" : firstSymbol);
   map.addLayer({
     id: "contour-inner", type: "line", source: "contourInner",
-    paint: { "line-color": "#f4e6c8", "line-width": 1, "line-opacity": 0.28 },
+    paint: { "line-color": THEME.rings, "line-width": 1.3, "line-opacity": 0.7, "line-dasharray": [2, 2] },
   }, firstSymbol);
   map.addLayer({
     id: "contour-glow", type: "line", source: "contour",
     layout: { "line-join": "round", "line-cap": "round" },
-    paint: { "line-color": "#ffb347", "line-width": 12, "line-blur": 9, "line-opacity": 0.45 },
+    paint: { "line-color": "#ffffff", "line-width": 7, "line-opacity": 0.9 },
   });
   map.addLayer({
     id: "contour", type: "line", source: "contour",
     layout: { "line-join": "round", "line-cap": "round" },
-    paint: { "line-color": "#ffd88a", "line-width": 2.2 },
+    paint: { "line-color": THEME.outline, "line-width": 3 },
   });
   // wide invisible copy of the outline: lets you grab the ring anywhere
   map.addLayer({
@@ -203,18 +220,18 @@ function setupLayers() {
       "symbol-placement": "line", "text-field": ["get", "label"], "text-size": 11,
       "text-font": ["Noto Sans Bold"], "symbol-spacing": 420, "text-max-angle": 30,
     },
-    paint: { "text-color": "#efe6d2", "text-halo-color": "#1d1f23", "text-halo-width": 1.4 },
+    paint: { "text-color": THEME.outline, "text-halo-color": "#ffffff", "text-halo-width": 2 },
   });
 
   map.addLayer({
     id: "route-glow", type: "line", source: "route",
     layout: { "line-cap": "round", "line-join": "round" },
-    paint: { "line-color": "#ffcf7a", "line-width": 14, "line-blur": 8, "line-opacity": 0.6 },
+    paint: { "line-color": "#ffffff", "line-width": ["interpolate", ["linear"], ["zoom"], 13, 6, 17, 11] },
   });
   map.addLayer({
     id: "route-line", type: "line", source: "route",
     layout: { "line-cap": "round", "line-join": "round" },
-    paint: { "line-color": "#fff6e2", "line-width": ["interpolate", ["linear"], ["zoom"], 13, 2.5, 17, 5] },
+    paint: { "line-color": THEME.route, "line-width": ["interpolate", ["linear"], ["zoom"], 13, 2.5, 17, 5] },
   });
 
   const catColor = (k) => ["match", ["get", "cat"], ...Object.entries(CATS).flatMap(([c, v]) => [c, v[k]]), "#999"];
@@ -236,7 +253,7 @@ function setupLayers() {
       "text-field": ["format",
         ["get", "name"], { "text-color": catColor("text"), "font-scale": 1 },
         "\n", {},
-        ["get", "time"], { "text-color": "#d9d4ca", "font-scale": 0.85 }],
+        ["get", "time"], { "text-color": THEME.label, "font-scale": 0.85 }],
       "text-font": ["Noto Sans Bold"],
       "text-size": 12,
       "text-anchor": "left",
@@ -246,7 +263,7 @@ function setupLayers() {
       "symbol-sort-key": ["get", "rank"],
       "text-pitch-alignment": "viewport",
     },
-    paint: { "text-halo-color": "#1a1c20", "text-halo-width": 1.4 },
+    paint: { "text-halo-color": "#ffffff", "text-halo-width": 1.8 },
   });
 
   map.on("click", "places", (e) => {
@@ -418,9 +435,11 @@ function drawContours(b) {
   if (!state.grid || b <= 0) {
     map.getSource("contour").setData({ type: "FeatureCollection", features: [] });
     map.getSource("contourInner").setData({ type: "FeatureCollection", features: [] });
+    map.getSource("contourFill").setData({ type: "FeatureCollection", features: [] });
     return;
   }
   const outer = isoline(state.grid, b);
+  map.getSource("contourFill").setData({ type: "Feature", geometry: ringsToMultiPolygon(outer), properties: {} });
   map.getSource("contour").setData({
     type: "FeatureCollection",
     features: outer.map((c) => ({ type: "Feature", geometry: { type: "LineString", coordinates: c }, properties: {} })),
@@ -434,6 +453,31 @@ function drawContours(b) {
     }
   }
   map.getSource("contourInner").setData({ type: "FeatureCollection", features: inner });
+}
+
+// Closed iso-lines become polygons: a ring inside an odd number of other rings
+// is a hole (a pocket you can't reach) in the smallest ring around it.
+function ringsToMultiPolygon(lines) {
+  const rings = lines.filter((l) => l.length > 3 && l[0][0] === l[l.length - 1][0] && l[0][1] === l[l.length - 1][1]);
+  const inside = ([x, y], ring) => {
+    let c = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i], [xj, yj] = ring[j];
+      if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+    }
+    return c;
+  };
+  const area = (r) => Math.abs(r.reduce((a, [x, y], i) => { const [x2, y2] = r[(i + 1) % r.length]; return a + x * y2 - x2 * y; }, 0));
+  const parents = rings.map((r) => rings.filter((o) => o !== r && inside(r[0], o)));
+  const polys = new Map();
+  rings.forEach((r, i) => { if (parents[i].length % 2 === 0) polys.set(r, [r]); });
+  rings.forEach((r, i) => {
+    if (parents[i].length % 2 === 1) {
+      const host = parents[i].filter((o) => polys.has(o)).sort((a, z) => area(a) - area(z))[0];
+      if (host) polys.get(host).push(r);
+    }
+  });
+  return { type: "MultiPolygon", coordinates: [...polys.values()] };
 }
 
 function streetsKm(b) {
@@ -527,7 +571,7 @@ function select(p, { fly = true, open = false } = {}) {
   map.getSource("route").setData({ type: "Feature", geometry: { type: "LineString", coordinates: coords }, properties: {} });
   const m = Math.max(1, Math.round(placeCost(p) / 60));
   popup?.remove();
-  popup = new maplibregl.Popup({ offset: 14, closeButton: false, className: "dark-pop" })
+  popup = new maplibregl.Popup({ offset: 14, closeButton: false, className: "pop" })
     .setLngLat([p.lon, p.lat])
     .setHTML(`<b>${escapeHtml(p.name)}</b><span>${walkIcon(12)} ${m} min${state.roundTrip ? ` · back by ${fmtClock(2 * m + state.stay)}` : ""}</span>${state.ranked?.get(p)?.reasons.length ? `<em>${state.ranked.get(p).reasons.map(escapeHtml).join(" · ")}</em>` : ""}`)
     .addTo(map);
