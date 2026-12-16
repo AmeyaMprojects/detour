@@ -3,3 +3,4 @@ scripts/.cache/
 scripts/.build.log
 .DS_Store
 .claude/
+brag-output/

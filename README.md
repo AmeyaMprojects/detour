@@ -4,6 +4,10 @@
 
 **[Try it live](https://ameyamprojects.github.io/detour/)**
 
+[![Dragging the handle: every street you can reach turns cobalt as the walking time grows](docs/demo.gif)](docs/demo.mp4)
+
+[Watch the 21-second demo with sound](docs/demo.mp4)
+
 Detour is a walking-time map of central Bengaluru. Drag the handle out from where you are to set how long you have. Every street you can reach turns blue, and the search shows only places you can actually get to: a coffee between meetings, lunch, a pharmacy before a call.
 
 ![Detour: tilted 3D map of central Bengaluru with a 15-minute walking reach in cobalt, place pins and the drag handle](docs/screenshots/hero.jpg)
