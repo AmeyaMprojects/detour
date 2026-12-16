@@ -1,6 +1,7 @@
 import { parseGraph, pathTo, oneWayBudget, metres } from "./graph.js";
 import { ReachLayer } from "./reachLayer.js";
 import { buildGrid, isoline } from "./contour.js";
+import { rank as rankPlaces, INTENTS, neighbourCounts } from "./rank.js";
 import { WALK_SPEED, MAX_ONE_WAY_MIN, MAX_TOTAL_MIN, CENTER, BOUNDS } from "./config.js";
 
 const CATS = {
@@ -27,7 +28,7 @@ const ui = {
   total: $("total"), roundTrip: $("roundTrip"), stay: $("stay"), stayRow: $("stayRow"),
   reachLine: $("reachLine"), results: $("results"), settings: $("settings"), query: $("query"),
   cats: $("cats"), list: $("list"), hint: $("hint"), toast: $("toast"), stats: $("stats"),
-  chip: $("chip"), chipText: $("chipText"), clear: $("clear"),
+  rankNote: $("rankNote"), chip: $("chip"), chipText: $("chipText"), clear: $("clear"),
 };
 
 const state = {
@@ -39,6 +40,8 @@ const state = {
   reach: null,
   grid: null,
   dragging: false,
+  intent: "coffee", // what the ranking is tuned for; set by the presets
+  sort: "best", // best | walk | closest
   cat: "all",
   query: "",
   selected: null,
@@ -80,10 +83,12 @@ async function boot() {
     fetch("public/data/places.json").then((r) => r.json()),
   ]);
   graph = parseGraph(buf);
-  places = placesRaw.map(([name, cat, kind, node, lon, lat, off, cuisine = ""], i) => ({
-    i, name, cat, kind, node, lon, lat, off, cuisine,
+  places = placesRaw.map(([name, cat, kind, node, lon, lat, off, cuisine = "", flags = 0], i) => ({
+    i, name, cat, kind, node, lon, lat, off, cuisine, flags,
+    generic: name.toLowerCase() === kind, // unnamed ATM, toilets...
     text: `${name} ${kind} ${cat} ${cuisine}`.toLowerCase(),
   }));
+  neighbourCounts(places).forEach((n, i) => (places[i].lively = n));
   const ready = new Promise((r) => worker.addEventListener("message", (e) => e.data.type === "ready" && r()));
   worker.postMessage({ type: "init", buffer: buf }, [buf]);
 
@@ -446,12 +451,12 @@ function streetsKm(b) {
 function renderResults() {
   const b = budgetSec();
   const oneWay = Math.round(budgetMin());
+  const { nice, rough } = state.reach;
   const reachable = [];
   for (const p of places) {
     const t = placeCost(p);
-    if (t <= b) reachable.push({ p, t });
+    if (t <= b) reachable.push({ p, t, nice: nice?.[p.node] || 0, rough: rough?.[p.node] || 0 });
   }
-  reachable.sort((a, z) => a.t - z.t);
 
   const km = streetsKm(b);
   const total = Math.round(state.total);
@@ -473,9 +478,18 @@ function renderResults() {
     .join("");
 
   const q = state.query.trim().toLowerCase();
-  const shown = reachable.filter(({ p }) =>
+  const filtered = reachable.filter(({ p }) =>
     (state.cat === "all" || p.cat === state.cat) &&
     (!q || p.text.includes(q) || (ALIASES[q] && p.text.includes(ALIASES[q]))));
+  const shown = rankPlaces(filtered, {
+    budget: b, intent: state.intent, roundTrip: state.roundTrip, mode: state.sort,
+    explicit: state.cat !== "all" || !!q,
+  });
+  state.ranked = new Map(shown.map((c) => [c.p, c]));
+  document.querySelectorAll("#sortBar button").forEach((btn) => btn.classList.toggle("on", btn.dataset.sort === state.sort));
+  ui.rankNote.textContent = state.sort === "best"
+    ? `Best fit for ${state.cat !== "all" || q ? "your search" : INTENTS[state.intent].label}: uses your time well, local first, varied`
+    : state.sort === "walk" ? "Calmest walks first: footpaths and quiet lanes over main roads" : "Nearest first";
 
   map.getSource("places").setData({
     type: "FeatureCollection",
@@ -493,13 +507,13 @@ function renderResults() {
     ui.list.innerHTML = `<li class="empty">${q ? `Nothing like “${escapeHtml(state.query)}” within reach. Drag the ring out, or try another word.` : "Nothing mapped within reach. Drag the ring out."}</li>`;
     return;
   }
-  ui.list.innerHTML = shown.slice(0, 200).map(({ p, t }) => {
+  ui.list.innerHTML = shown.slice(0, 200).map(({ p, t, reasons }) => {
     const m = Math.max(1, Math.round(t / 60));
     const sub = state.roundTrip ? `back ${fmtClock(2 * m + state.stay)}` : "one way";
     const c = CATS[p.cat];
     return `<li data-i="${p.i}" class="${state.selected === p ? "sel" : ""}">
       <span class="dot" style="background:${c.color}">${c.glyph}</span>
-      <span><div class="name">${escapeHtml(p.name)}</div><div class="kind">${escapeHtml(p.cuisine ? `${p.kind} · ${p.cuisine}` : p.kind)}</div></span>
+      <span><div class="name">${escapeHtml(p.name)}</div><div class="kind">${escapeHtml(p.cuisine ? `${p.kind} · ${p.cuisine}` : p.kind)}</div>${reasons.length ? `<div class="why">${reasons.map(escapeHtml).join(" · ")}</div>` : ""}</span>
       <span class="t">${m} min<small>${sub}</small></span></li>`;
   }).join("");
 }
@@ -515,7 +529,7 @@ function select(p, { fly = true, open = false } = {}) {
   popup?.remove();
   popup = new maplibregl.Popup({ offset: 14, closeButton: false, className: "dark-pop" })
     .setLngLat([p.lon, p.lat])
-    .setHTML(`<b>${escapeHtml(p.name)}</b><span>${walkIcon(12)} ${m} min${state.roundTrip ? ` · back by ${fmtClock(2 * m + state.stay)}` : ""}</span>`)
+    .setHTML(`<b>${escapeHtml(p.name)}</b><span>${walkIcon(12)} ${m} min${state.roundTrip ? ` · back by ${fmtClock(2 * m + state.stay)}` : ""}</span>${state.ranked?.get(p)?.reasons.length ? `<em>${state.ranked.get(p).reasons.map(escapeHtml).join(" · ")}</em>` : ""}`)
     .addTo(map);
   if (fly) {
     const bounds = coords.reduce((bb, c) => bb.extend(c), new maplibregl.LngLatBounds(coords[0], coords[0]));
@@ -602,6 +616,7 @@ function setupControls() {
   document.querySelectorAll(".presets button").forEach((b) =>
     b.addEventListener("click", () => {
       state.roundTrip = b.dataset.back === "1";
+      state.intent = b.dataset.intent;
       state.stay = Number(b.dataset.stay);
       ui.roundTrip.checked = state.roundTrip;
       ui.stay.value = state.stay;
@@ -609,6 +624,13 @@ function setupControls() {
       markPreset(b);
       setTotal(Number(b.dataset.total), { fit: true });
     }));
+  $("sortBar").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    state.sort = b.dataset.sort;
+    renderResults();
+    ui.list.scrollTop = 0;
+  });
   ui.cats.addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b) return;

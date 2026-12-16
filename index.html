@@ -65,17 +65,23 @@
         <span>min there</span>
       </label>
       <div class="presets" role="group" aria-label="Presets">
-        <button type="button" data-total="15" data-stay="5" data-back="1" class="on">Coffee break</button>
-        <button type="button" data-total="10" data-stay="0" data-back="1">Before a call</button>
-        <button type="button" data-total="45" data-stay="25" data-back="1">Lunch</button>
-        <button type="button" data-total="30" data-stay="0" data-back="1">Stroll</button>
-        <button type="button" data-total="20" data-stay="0" data-back="0">One way</button>
+        <button type="button" data-total="15" data-stay="5" data-back="1" data-intent="coffee" class="on">Coffee break</button>
+        <button type="button" data-total="10" data-stay="0" data-back="1" data-intent="call">Before a call</button>
+        <button type="button" data-total="45" data-stay="25" data-back="1" data-intent="lunch">Lunch</button>
+        <button type="button" data-total="30" data-stay="0" data-back="1" data-intent="stroll">Stroll</button>
+        <button type="button" data-total="20" data-stay="0" data-back="0" data-intent="errand">One way</button>
       </div>
       <p class="stats" id="stats"></p>
     </section>
 
     <section class="sheet glass" id="results" hidden aria-label="Places in reach">
       <p class="reach-line" id="reachLine"></p>
+      <div class="sortbar" id="sortBar" role="group" aria-label="Sort places">
+        <button type="button" data-sort="best" class="on">Best fit</button>
+        <button type="button" data-sort="walk">Nicest walk</button>
+        <button type="button" data-sort="closest">Closest</button>
+      </div>
+      <p class="rank-note" id="rankNote"></p>
       <div class="cats" id="cats" role="group" aria-label="Categories"></div>
       <ol class="list" id="list"></ol>
     </section>

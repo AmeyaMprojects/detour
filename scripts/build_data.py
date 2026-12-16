@@ -10,13 +10,15 @@ Writes:
   public/data/places.json places snapped to graph nodes
 
 FORMAT (little endian):
-  magic   4 bytes  b"DTR1"
+  magic   4 bytes  b"DTR2"
   n       uint32   node count
   m       uint32   directed edge count (each street segment appears twice)
   coords  float32[n*2]   lon, lat per node
   offsets uint32[n+1]    CSR row offsets
   targets uint32[m]      neighbour node index
   costs   float32[m]     walking seconds along the edge
+  kinds   uint8[m]       street character: 0 ordinary, 1 pleasant (footpath,
+                         pedestrian, park path), 2 main road, 3 steps
 
 Needs pyosmium:  python3 -m venv .venv && .venv/bin/pip install osmium
 Run:             .venv/bin/python scripts/build_data.py
@@ -45,6 +47,21 @@ HIGHWAYS = set(
     "tertiary tertiary_link secondary secondary_link primary primary_link trunk "
     "trunk_link track corridor road cycleway".split()
 )
+PLEASANT = {"footway", "path", "pedestrian", "living_street", "track", "cycleway"}
+MAIN = {"trunk", "trunk_link", "primary", "primary_link", "secondary", "secondary_link"}
+
+
+def street_kind(hw, tags):
+    if hw == "steps":
+        return 3
+    if hw in MAIN:
+        return 2
+    # a mapped sidewalk runs beside the road, so it is no calmer than the road
+    if hw in PLEASANT and tags.get("footway") not in ("sidewalk", "crossing"):
+        return 1
+    return 0
+
+
 # Slower or less pleasant ways cost more time than their length suggests.
 FACTOR = {"steps": 1.8, "trunk": 1.15, "trunk_link": 1.15, "primary": 1.1, "track": 1.1}
 
@@ -86,6 +103,19 @@ def classify(tags):
     return None, None
 
 
+def place_flags(tags):
+    """Bitmask: 1 chain brand, 2 established (website, phone or hours listed),
+    4 outdoor seating."""
+    f = 0
+    if tags.get("brand") or tags.get("brand:wikidata"):
+        f |= 1
+    if any(tags.get(k) for k in ("website", "contact:website", "phone", "contact:phone", "opening_hours")):
+        f |= 2
+    if tags.get("outdoor_seating") == "yes":
+        f |= 4
+    return f
+
+
 def walkable(tags):
     hw = tags.get("highway")
     if hw not in HIGHWAYS:
@@ -119,7 +149,7 @@ def read_pbf():
                 continue
             cat, kind = classify(tags)
             if cat:
-                raw_places.append((tags.get("name:en") or tags.get("name"), cat, kind, lon, lat, tags.get("cuisine", "")))
+                raw_places.append((tags.get("name:en") or tags.get("name"), cat, kind, lon, lat, tags.get("cuisine", ""), place_flags(tags)))
             continue
         # ways
         locs = [(nd.ref, nd.lon, nd.lat) for nd in obj.nodes if nd.location.valid()]
@@ -128,6 +158,7 @@ def read_pbf():
         hw = walkable(tags)
         if hw:
             f = FACTOR.get(hw, 1.0)
+            sk = street_kind(hw, tags)
             for (a, alon, alat), (b, blon, blat) in zip(locs, locs[1:]):
                 if a == b:
                     continue
@@ -137,15 +168,15 @@ def read_pbf():
                 coords[a] = (alon, alat)
                 coords[b] = (blon, blat)
                 sec = haversine(alon, alat, blon, blat) / WALK_SPEED * f
-                if b not in adj[a] or adj[a][b] > sec:
-                    adj[a][b] = sec
-                    adj[b][a] = sec
+                if b not in adj[a] or adj[a][b][0] > sec:
+                    adj[a][b] = (sec, sk)
+                    adj[b][a] = (sec, sk)
         cat, kind = classify(tags)
         if cat:  # parks, malls and so on mapped as outlines: use the centroid
             lon = sum(p[1] for p in locs) / len(locs)
             lat = sum(p[2] for p in locs) / len(locs)
             if inside(lon, lat):
-                raw_places.append((tags.get("name:en") or tags.get("name"), cat, kind, lon, lat, tags.get("cuisine", "")))
+                raw_places.append((tags.get("name:en") or tags.get("name"), cat, kind, lon, lat, tags.get("cuisine", ""), place_flags(tags)))
     print(f"  {len(adj)} street nodes, {len(raw_places)} raw places", flush=True)
     return coords, adj, raw_places
 
@@ -173,12 +204,13 @@ def write_graph(coords, adj):
     # order nodes spatially (by row band) so neighbours sit close in memory
     ids = sorted(keep, key=lambda i: (round(coords[i][1] * 200), coords[i][0]))
     index = {osm_id: k for k, osm_id in enumerate(ids)}
-    offsets, targets, costs = array("I", [0]), array("I"), array("f")
+    offsets, targets, costs, kinds = array("I", [0]), array("I"), array("f"), array("B")
     for osm_id in ids:
-        for v, sec in adj[osm_id].items():
+        for v, (sec, sk) in adj[osm_id].items():
             if v in index:
                 targets.append(index[v])
                 costs.append(sec)
+                kinds.append(sk)
         offsets.append(len(targets))
     flat = array("f", (c for i in ids for c in coords[i]))
 
@@ -186,9 +218,9 @@ def write_graph(coords, adj):
     OUT.mkdir(parents=True, exist_ok=True)
     assert sys.byteorder == "little"
     with open(OUT / "graph.bin", "wb") as f:
-        f.write(b"DTR1")
+        f.write(b"DTR2")
         f.write(struct.pack("<II", n, m))
-        for arr in (flat, offsets, targets, costs):
+        for arr in (flat, offsets, targets, costs, kinds):
             arr.tofile(f)
     size = (OUT / "graph.bin").stat().st_size
     print(f"graph.bin: {n} nodes, {m // 2} segments, {size / 1e6:.1f} MB")
@@ -218,7 +250,7 @@ def write_places(node_coords, raw_places):
         return best, bd
 
     places, seen = [], set()
-    for name, cat, kind, lon, lat, cuisine in raw_places:
+    for name, cat, kind, lon, lat, cuisine, flags in raw_places:
         if not name:
             if kind not in UNNAMED_OK:
                 continue
@@ -231,7 +263,7 @@ def write_places(node_coords, raw_places):
             continue
         seen.add(key)
         cuisine = cuisine.replace("_", " ").replace(";", ", ").lower()
-        places.append([name, cat, kind.replace("_", " "), node, round(lon, 6), round(lat, 6), round(dist), cuisine])
+        places.append([name, cat, kind.replace("_", " "), node, round(lon, 6), round(lat, 6), round(dist), cuisine, flags])
 
     (OUT / "places.json").write_text(json.dumps(places, ensure_ascii=False, separators=(",", ":")))
     by_cat = defaultdict(int)

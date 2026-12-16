@@ -4,7 +4,7 @@
 export function parseGraph(buffer) {
   const view = new DataView(buffer);
   const magic = String.fromCharCode(...new Uint8Array(buffer, 0, 4));
-  if (magic !== "DTR1") throw new Error(`bad graph file: ${magic}`);
+  if (magic !== "DTR1" && magic !== "DTR2") throw new Error(`bad graph file: ${magic}`);
   const n = view.getUint32(4, true);
   const m = view.getUint32(8, true);
   let off = 12;
@@ -17,7 +17,9 @@ export function parseGraph(buffer) {
   const offsets = take(Uint32Array, n + 1);
   const targets = take(Uint32Array, m);
   const costs = take(Float32Array, m);
-  return { n, m, coords, offsets, targets, costs };
+  // DTR2 adds the street character of each edge (0 ordinary, 1 pleasant, 2 main road, 3 steps)
+  const kinds = magic === "DTR2" ? take(Uint8Array, m) : new Uint8Array(m);
+  return { n, m, coords, offsets, targets, costs, kinds };
 }
 
 // Uniform grid over node coordinates: O(1)-ish nearest node for a tap.
@@ -116,11 +118,15 @@ class Heap {
 
 // Shortest walking time (seconds) from `source` to every node, up to `limit`.
 // Unreached nodes stay Infinity. `startCost` covers the walk from the tapped
-// point to the snapped street node. Returns costs and predecessor tree.
+// point to the snapped street node. Returns costs and predecessor tree, plus
+// for each node how many seconds of its shortest path run on pleasant ways
+// (nice) and on main roads or steps (rough). These ride along the tree for free.
 export function dijkstra(graph, source, limit, startCost = 0) {
-  const { n, offsets, targets, costs: w } = graph;
+  const { n, offsets, targets, costs: w, kinds } = graph;
   const dist = new Float32Array(n).fill(Infinity);
   const pred = new Int32Array(n).fill(-1);
+  const nice = new Float32Array(n);
+  const rough = new Float32Array(n);
   const done = new Uint8Array(n);
   const heap = new Heap(1 << 14);
   dist[source] = startCost;
@@ -139,13 +145,16 @@ export function dijkstra(graph, source, limit, startCost = 0) {
       if (nd < dist[v]) {
         dist[v] = nd;
         pred[v] = u;
+        const k = kinds ? kinds[e] : 0;
+        nice[v] = nice[u] + (k === 1 ? w[e] : 0);
+        rough[v] = rough[u] + (k >= 2 ? w[e] : 0);
         heap.push(nd, v);
       }
     }
   }
   // nodes pushed but beyond the limit are not exact; clear them
   for (let i = 0; i < n; i++) if (!done[i]) dist[i] = Infinity;
-  return { dist, pred, settled };
+  return { dist, pred, nice, rough, settled };
 }
 
 export function pathTo(pred, target) {

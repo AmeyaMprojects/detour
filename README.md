@@ -13,6 +13,7 @@ Covers central Bengaluru (MG Road, Indiranagar, Koramangala, Jayanagar, Malleshw
 - **Rendering** (`src/reachLayer.js`): a MapLibre custom WebGL2 layer uploads every street once. Each pixel works out its exact walking time as `min(cost[u] + along, cost[v] + len - along)`, so streets reached from both ends or only partly reached are drawn correctly. A drag changes one uniform.
 - **Outline** (`src/contour.js`): walking times are rasterised onto a 25 m grid (streets sampled along their length, a steep off-street penalty in between via a two-pass chamfer distance transform), then marching squares traces the iso-time lines, which are stitched into polylines and smoothed. Tracing runs every drag frame in about a millisecond.
 - **Round trips**: with "need to be back" on, the one-way budget is `(total - time spent there) / 2`.
+- **Ranking** (`src/rank.js`): "Best fit" blends how well the walk uses your time (peaks around half the budget, drops at the edge), how well the category suits the preset (coffee break, lunch, stroll...), independents over chains (OSM `brand`), how calm the route is, and how many other places are close by, then re-ranks greedily for variety across categories and streets. "Nicest walk" sorts by the share of the route on footpaths versus main roads, which Dijkstra tracks along the shortest-path tree at no extra cost. Every place shows why it ranked: "4 min to spare · Local · Calm walk".
 - **Search**: filters reachable places by name, type and cuisine, with aliases for local words (dosa, chai, medical).
 
 ## Run

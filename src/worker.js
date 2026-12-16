@@ -22,7 +22,7 @@ self.onmessage = (e) => {
       return;
     }
     const startCost = distance / WALK_SPEED;
-    const { dist, pred, settled } = dijkstra(graph, node, MAX_ONE_WAY_MIN * 60, startCost);
+    const { dist, pred, nice, rough, settled } = dijkstra(graph, node, MAX_ONE_WAY_MIN * 60, startCost);
     const ms = performance.now() - t0;
     self.postMessage(
       {
@@ -33,10 +33,12 @@ self.onmessage = (e) => {
         snapDistance: distance,
         dist,
         pred,
+        nice,
+        rough,
         settled,
         ms,
       },
-      [dist.buffer, pred.buffer],
+      [dist.buffer, pred.buffer, nice.buffer, rough.buffer],
     );
   }
 };
