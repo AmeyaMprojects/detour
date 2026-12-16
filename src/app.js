@@ -100,7 +100,7 @@ async function boot() {
     fetch("public/data/areas.json").then((r) => r.json()).catch(() => []),
   ]);
   manifest = man;
-  areas = areasRaw.map(([name, kind, lon, lat]) => ({ name, kind, ll: [lon, lat], key: fold(name) }))
+  areas = areasRaw.map(([name, kind, lon, lat]) => ({ name, kind, ll: [lon, lat], key: fold(name), abbr: acronym(name) }))
     .filter((a) => covered(manifest, a.ll[0], a.ll[1]));
   const B = manifest.bounds;
 
@@ -773,6 +773,14 @@ const PICKS = [
 // spellings people use that the map spells differently
 const START_ALIASES = { "mg road": "mahatma gandhi road", malleshwaram: "malleswaram", "m g road": "mahatma gandhi road", ulsoor: "halasuru", "majestic": "kempegowda" };
 const fold = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+// "Manipal Academy of Higher Education, Bengaluru" -> "mahe", so people can search what they call it
+const STOP = new Set(["of", "and", "the", "for", "in", "at"]);
+const acronym = (name) => {
+  const words = fold(name.split(",")[0]).split(" ").filter((w) => w && !STOP.has(w));
+  return words.length >= 3 ? words.map((w) => w[0]).join("") : "";
+};
+// "mahe blr" or "bangalore indiranagar": the city name adds nothing, everything is in it
+const CITY = /\b(blr|bangalore|bengaluru|bengaluru city)\b/g;
 const inBounds = ([lon, lat]) => Boolean(manifest) && covered(manifest, lon, lat);
 const reduceMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const store = {
@@ -802,10 +810,11 @@ function setupStart() {
 let startMatches = [];
 function renderStartList() {
   let q = fold(ui.startQuery.value);
+  q = q.replace(CITY, " ").replace(/\s+/g, " ").trim() || q;
   if (START_ALIASES[q]) q = START_ALIASES[q];
   if (q.length < 2) { ui.startList.hidden = true; startMatches = []; return; }
   const score = (key) => (key === q ? 0 : key.startsWith(q) ? 1 : key.includes(" " + q) ? 2 : key.includes(q) ? 3 : 9);
-  const fromAreas = areas.map((a) => ({ ...a, s: score(a.key) })).filter((a) => a.s < 9);
+  const fromAreas = areas.map((a) => ({ ...a, s: a.abbr === q ? 0.5 : score(a.key) })).filter((a) => a.s < 9);
   // named places too, so "third wave indiranagar" style searches work
   const fromPlaces = q.length < 3 ? [] : places.filter((p) => !p.generic && fold(p.name).includes(q)).slice(0, 40)
     .map((p) => ({ name: p.name, kind: p.kind, ll: [p.lon, p.lat], s: 4 + score(fold(p.name)) }));
@@ -845,6 +854,7 @@ function nearName(ll) {
 }
 
 function setFrom(name, ll, mine = false) {
+  name = name.replace(/,?\s*(Bengaluru|Bangalore)$/i, "") || name; // everything here is in Bengaluru
   ui.fromName.textContent = name;
   ui.fromPill.hidden = false;
   store.set({ name, ll, mine });

@@ -33,8 +33,9 @@ Covers greater Bengaluru, from Yelahanka to Electronic City and Kengeri to White
 - **Round trip or one way.** With "Need to be back here" on, Detour halves the time you have left after your stay, so a 45-minute lunch with 25 minutes at the table gives 10 minutes each way.
 - **Time spent there.** Set how long you'll stay; the walking budget adjusts.
 - **Presets.** Coffee break (15 min), Before a call (10), Lunch (45, 25 there), Stroll (30) and One way (20). Each preset also changes how places are ranked.
-- **Pick where you start.** The first screen asks "Where are you starting from?": use your location, search about 3,000 areas, metro and railway stations, landmarks and main roads (offline, from OpenStreetMap), tap a quick pick, or tap the map. Detour only asks the browser for your location when you tap "Use my location", and reuses it without asking if you've allowed it before.
+- **Pick where you start.** The first screen asks "Where are you starting from?": use your location, search about 3,000 areas, metro and railway stations, landmarks and main roads (offline, from OpenStreetMap); short forms like "mahe blr" work too, tap a quick pick, or tap the map. Detour only asks the browser for your location when you tap "Use my location", and reuses it without asking if you've allowed it before.
 - **Remembers your spot.** The next visit starts where you left off. The "From Indiranagar · Change" pill at the top shows where the reach is measured from and reopens the picker.
+- **Starts inside campuses.** University campuses, tech parks and gated communities are often mapped as private roads. Detour lets you walk out of the one you start in, but never routes a shortcut through someone else's.
 - **Move your start.** Tap anywhere on a road, use the locate button, or drag the blue dot. Moving across the city loads that area's streets on the fly.
 
 ### Find places in reach

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import { tilesNear, parseTile, assemble, NEED_KM } from "../src/tiles.js";
 import { MAX_ONE_WAY_MIN } from "../src/config.js";
-import { parseGraph, buildIndex, nearestNode, dijkstra, pathTo, oneWayBudget } from "../src/graph.js";
+import { PRIVATE, parseGraph, buildIndex, nearestNode, dijkstra, pathTo, oneWayBudget } from "../src/graph.js";
 
 // Tiny hand-made graph:  0 --10-- 1 --10-- 2
 //                         \               /
@@ -23,6 +23,24 @@ test("dijkstra takes the cheaper two-hop route", () => {
   const { dist, pred } = dijkstra(toy(), 0, 1000);
   assert.deepEqual([...dist], [0, 10, 20, 25]);
   assert.deepEqual(pathTo(pred, 3), [0, 1, 2, 3]);
+});
+
+test("private roads: walk out of the one you start in, never cut through one", () => {
+  // 0 -private- 1 -public- 2 -private- 3 -private- 4, and 2 -public(100)- 4
+  const n = 5, edges = [[0, 1, 10, PRIVATE], [1, 2, 10, 0], [2, 3, 10, PRIVATE], [3, 4, 10, PRIVATE], [2, 4, 100, 0]];
+  const adj = Array.from({ length: n }, () => []);
+  for (const [a, b, c, k] of edges) { adj[a].push([b, c, k]); adj[b].push([a, c, k]); }
+  const offsets = new Uint32Array(n + 1), targets = [], costs = [], kinds = [];
+  adj.forEach((l, i) => { l.forEach(([v, c, k]) => { targets.push(v); costs.push(c); kinds.push(k); }); offsets[i + 1] = targets.length; });
+  const g = { n, m: targets.length, coords: new Float32Array(n * 2), offsets, targets: new Uint32Array(targets), costs: new Float32Array(costs), kinds: new Uint8Array(kinds) };
+  const fromInside = dijkstra(g, 0, 1000).dist;
+  assert.equal(fromInside[2], 20); // out through the campus gate
+  assert.equal(fromInside[3], Infinity); // but not into the next compound
+  assert.equal(fromInside[4], 120); // so it goes the long way round
+  const fromOutside = dijkstra(g, 4, 1000).dist;
+  assert.equal(fromOutside[1], 110);
+  assert.equal(fromOutside[0], Infinity);
+  assert.equal(fromOutside[3], Infinity); // a start at a gate doesn't walk in either
 });
 
 test("limit cuts off nodes beyond the budget", () => {

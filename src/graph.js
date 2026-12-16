@@ -121,16 +121,24 @@ class Heap {
 // point to the snapped street node. Returns costs and predecessor tree, plus
 // for each node how many seconds of its shortest path run on pleasant ways
 // (nice) and on main roads or steps (rough). These ride along the tree for free.
+// Edge kind flag: road on a campus, gated community or office park (access=private).
+export const PRIVATE = 16;
+
+// Private roads may be used only while the path has not yet touched a public
+// street: you can walk out of the campus you start in, never cut through one.
 export function dijkstra(graph, source, limit, startCost = 0) {
   const { n, offsets, targets, costs: w, kinds } = graph;
   const dist = new Float32Array(n).fill(Infinity);
   const pred = new Int32Array(n).fill(-1);
   const nice = new Float32Array(n);
   const rough = new Float32Array(n);
+  const out = new Uint8Array(n); // 1 once the path has used a public street
   const done = new Uint8Array(n);
   const heap = new Heap(1 << 14);
   dist[source] = startCost;
   heap.push(startCost, source);
+  // a start on a public street (even at a compound's gate) counts as outside already
+  for (let e = offsets[source]; e < offsets[source + 1]; e++) if (!(kinds && kinds[e] & PRIVATE)) out[source] = 1;
   let settled = 0;
   while (heap.size) {
     const u = heap.pop();
@@ -140,14 +148,18 @@ export function dijkstra(graph, source, limit, startCost = 0) {
     done[u] = 1;
     settled++;
     for (let e = offsets[u]; e < offsets[u + 1]; e++) {
+      const raw = kinds ? kinds[e] : 0;
+      const priv = raw & PRIVATE;
+      if (priv && out[u]) continue;
       const v = targets[e];
       const nd = du + w[e];
       if (nd < dist[v]) {
         dist[v] = nd;
         pred[v] = u;
-        const k = kinds ? kinds[e] : 0;
+        const k = raw & 15;
         nice[v] = nice[u] + (k === 1 ? w[e] : 0);
         rough[v] = rough[u] + (k >= 2 ? w[e] : 0);
+        out[v] = out[u] | (priv ? 0 : 1);
         heap.push(nd, v);
       }
     }

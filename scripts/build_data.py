@@ -24,7 +24,10 @@ TILE FORMAT (little endian):
   targets uint32[m]      neighbour node, global id
   costs   float32[m]     walking seconds along the edge
   kinds   uint8[m]       street character: 0 ordinary, 1 pleasant (footpath,
-                         pedestrian, park path), 2 main road, 3 steps
+                         pedestrian, park path), 2 main road, 3 steps;
+                         plus 16 (PRIVATE) on campus, gated-community and
+                         office roads: walkable out of when you start inside,
+                         never cut through (see dijkstra in src/graph.js)
 
 Needs pyosmium:  python3 -m venv .venv && .venv/bin/pip install osmium
 Run:             .venv/bin/python scripts/build_data.py
@@ -128,16 +131,21 @@ def place_flags(tags):
     return f
 
 
+PRIVATE = 16  # flag on top of the street kind
+
+
 def walkable(tags):
+    """(highway, private) for a way people can walk on, else None."""
     hw = tags.get("highway")
-    if hw not in HIGHWAYS:
+    if hw not in HIGHWAYS or tags.get("area") == "yes":
         return None
-    if tags.get("foot") in ("no", "private") or tags.get("access") in ("no", "private"):
-        if tags.get("foot") not in ("yes", "designated", "permissive"):
-            return None
-    if tags.get("area") == "yes":
+    foot, access = tags.get("foot"), tags.get("access")
+    if foot in ("yes", "designated", "permissive"):
+        return hw, False
+    if foot == "no" or access in ("no", "military"):
         return None
-    return hw
+    # campuses, gated communities and tech parks: kept so a start inside them works
+    return hw, foot == "private" or access in ("private", "customers", "permit", "delivery")
 
 
 def read_pbf():
@@ -167,10 +175,11 @@ def read_pbf():
         locs = [(nd.ref, nd.lon, nd.lat) for nd in obj.nodes if nd.location.valid()]
         if not locs or not any(inside(lon, lat) for _, lon, lat in locs):
             continue
-        hw = walkable(tags)
-        if hw:
+        walk = walkable(tags)
+        if walk:
+            hw, private = walk
             f = FACTOR.get(hw, 1.0)
-            sk = street_kind(hw, tags)
+            sk = street_kind(hw, tags) | (PRIVATE if private else 0)
             for (a, alon, alat), (b, blon, blat) in zip(locs, locs[1:]):
                 if a == b:
                     continue
@@ -255,13 +264,17 @@ def write_graph(coords, adj):
     }
     size = sum(t[2] for t in tiles.values())
     print(f"tiles: {len(tiles)} tiles, {len(ids)} nodes, {total_m // 2} segments, {size / 1e6:.1f} MB")
-    return [coords[k] for k in ids], manifest
+    # places snap only to junctions on a public street, so they stay reachable from outside
+    public = [any(not sk & PRIVATE for v, (_, sk) in adj[k].items() if v in index) for k in ids]
+    return [coords[k] for k in ids], public, manifest
 
 
-def write_places(node_coords, raw_places, manifest):
+def write_places(node_coords, public, raw_places, manifest):
     cell = 0.002
     grid = defaultdict(list)
     for k, (lon, lat) in enumerate(node_coords):
+        if not public[k]:
+            continue
         grid[(int(lon / cell), int(lat / cell))].append(k)
 
     def nearest(lon, lat):
@@ -311,7 +324,7 @@ def write_places(node_coords, raw_places, manifest):
 
 if __name__ == "__main__":
     coords, adj, raw = read_pbf()
-    nodes, manifest = write_graph(coords, adj)
-    write_places(nodes, raw, manifest)
+    nodes, public, manifest = write_graph(coords, adj)
+    write_places(nodes, public, raw, manifest)
     (OUT / "tiles.json").write_text(json.dumps(manifest, separators=(",", ":")))
     print("tiles.json written")
