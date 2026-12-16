@@ -100,7 +100,7 @@ async function boot() {
     fetch("public/data/areas.json").then((r) => r.json()).catch(() => []),
   ]);
   manifest = man;
-  areas = areasRaw.map(([name, kind, lon, lat]) => ({ name, kind, ll: [lon, lat], key: fold(name), abbr: acronym(name) }))
+  areas = areasRaw.map(([name, kind, lon, lat]) => ({ name, kind, ll: [lon, lat], key: fold(name), tight: fold(name).replace(/ /g, ""), abbr: acronym(name) }))
     .filter((a) => covered(manifest, a.ll[0], a.ll[1]));
   const B = manifest.bounds;
 
@@ -771,16 +771,16 @@ const PICKS = [
   ["Jayanagar", [77.582423, 12.929273]], ["Whitefield", [77.749745, 12.969637]], ["Yelahanka", [77.596345, 13.100698]],
 ];
 // spellings people use that the map spells differently
-const START_ALIASES = { "mg road": "mahatma gandhi road", malleshwaram: "malleswaram", "m g road": "mahatma gandhi road", ulsoor: "halasuru", "majestic": "kempegowda" };
+const START_ALIASES = { "mg road": "mahatma gandhi road", malleshwaram: "malleswaram", "m g road": "mahatma gandhi road", ulsoor: "halasuru", "majestic": "kempegowda", iisc: "indian institute of science" };
 const fold = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+// "mahe blr" or "bangalore indiranagar": the city name adds nothing, everything is in it
+const CITY = /\b(blr|bangalore|bengaluru|bengaluru city)\b/g;
 // "Manipal Academy of Higher Education, Bengaluru" -> "mahe", so people can search what they call it
 const STOP = new Set(["of", "and", "the", "for", "in", "at"]);
 const acronym = (name) => {
-  const words = fold(name.split(",")[0]).split(" ").filter((w) => w && !STOP.has(w));
+  const words = fold(name.split(",")[0]).replace(CITY, " ").split(" ").filter((w) => w && !STOP.has(w));
   return words.length >= 3 ? words.map((w) => w[0]).join("") : "";
 };
-// "mahe blr" or "bangalore indiranagar": the city name adds nothing, everything is in it
-const CITY = /\b(blr|bangalore|bengaluru|bengaluru city)\b/g;
 const inBounds = ([lon, lat]) => Boolean(manifest) && covered(manifest, lon, lat);
 const reduceMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const store = {
@@ -814,7 +814,16 @@ function renderStartList() {
   if (START_ALIASES[q]) q = START_ALIASES[q];
   if (q.length < 2) { ui.startList.hidden = true; startMatches = []; return; }
   const score = (key) => (key === q ? 0 : key.startsWith(q) ? 1 : key.includes(" " + q) ? 2 : key.includes(q) ? 3 : 9);
-  const fromAreas = areas.map((a) => ({ ...a, s: a.abbr === q ? 0.5 : score(a.key) })).filter((a) => a.s < 9);
+  // "rv college" finds "R V College"; "iim" finds "Indian Institute of Management Bangalore"
+  const qt = q.replace(/ /g, "");
+  const match = (a) => {
+    if (a.abbr === qt) return 0.5;
+    const s = score(a.key);
+    if (s < 9) return s;
+    if (qt.length >= 3 && a.abbr.startsWith(qt)) return 2.5;
+    return qt.length >= 4 && a.tight.includes(qt) ? 3 : 9;
+  };
+  const fromAreas = areas.map((a) => ({ ...a, s: match(a) })).filter((a) => a.s < 9);
   // named places too, so "third wave indiranagar" style searches work
   const fromPlaces = q.length < 3 ? [] : places.filter((p) => !p.generic && fold(p.name).includes(q)).slice(0, 40)
     .map((p) => ({ name: p.name, kind: p.kind, ll: [p.lon, p.lat], s: 4 + score(fold(p.name)) }));
@@ -846,7 +855,7 @@ function closeStart() {
 function nearName(ll) {
   let best = null, bd = 700;
   for (const a of areas) {
-    if (a.kind === "Road" || a.kind === "Campus" || a.kind === "Bus station") continue;
+    if (a.kind === "Road" || a.kind === "Campus" || a.kind === "Hospital" || a.kind === "Bus station") continue;
     const d = metres(ll[0], ll[1], a.ll[0], a.ll[1]);
     if (d < bd) { bd = d; best = a; }
   }

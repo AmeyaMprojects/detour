@@ -36,14 +36,30 @@ def kind_of(tags):
         return "Campus"
     if tags.get("shop") == "mall":
         return "Mall"
+    if tags.get("amenity") == "hospital":
+        return "Hospital"
     return None
+
+
+def ring_centre(pts):
+    """Area-weighted centre of a closed ring, falling back to the vertex mean."""
+    a = cx = cy = 0.0
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1]):
+        c = x0 * y1 - x1 * y0
+        a += c
+        cx += (x0 + x1) * c
+        cy += (y0 + y1) * c
+    if abs(a) < 1e-12:
+        return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+    return cx / (3 * a), cy / (3 * a)
 
 
 def main():
     rows = {}
     roads = defaultdict(lambda: (0.0, None))  # name -> (longest length, midpoint)
     fp = (
-        osmium.FileProcessor(str(PBF), osmium.osm.NODE | osmium.osm.WAY)
+        osmium.FileProcessor(str(PBF), osmium.osm.NODE | osmium.osm.WAY | osmium.osm.RELATION)
+        .with_areas()  # multipolygon relations (IISc, Lalbagh, Cubbon Park...) arrive as areas
         .with_locations()
         .with_filter(osmium.filter.KeyFilter("place", "railway", "public_transport", "amenity", "tourism", "historic", "leisure", "shop", "highway"))
     )
@@ -52,7 +68,17 @@ def main():
         name = tags.get("name:en") or tags.get("name")
         if not name:
             continue
-        if obj.is_node():
+        if obj.is_relation():
+            continue  # handled through its assembled area below
+        if obj.is_area():
+            if obj.from_way():
+                continue  # closed ways are already handled as ways
+            rings = [[(n.lon, n.lat) for n in ring if n.location.valid()] for ring in obj.outer_rings()]
+            rings = [r for r in rings if len(r) >= 3]
+            if not rings:
+                continue
+            lon, lat = ring_centre(max(rings, key=len))
+        elif obj.is_node():
             if not obj.location.valid():
                 continue
             lon, lat = obj.location.lon, obj.location.lat
@@ -77,7 +103,7 @@ def main():
     for name, (length, mid) in roads.items():
         if length > 300:  # skip stubs
             rows.setdefault((name.strip(), "Road"), (round(mid[0], 6), round(mid[1], 6)))
-    order = {"Area": 0, "Metro station": 1, "Railway station": 2, "Landmark": 3, "Mall": 4, "Stadium": 5, "Campus": 6, "Bus station": 7, "Road": 8}
+    order = {"Area": 0, "Metro station": 1, "Railway station": 2, "Landmark": 3, "Mall": 4, "Stadium": 5, "Campus": 6, "Hospital": 7, "Bus station": 8, "Road": 9}
     out = sorted(([n, k, lon, lat] for (n, k), (lon, lat) in rows.items()), key=lambda r: (order[r[1]], r[0]))
     OUT.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
     counts = defaultdict(int)
