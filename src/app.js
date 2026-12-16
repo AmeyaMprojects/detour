@@ -2,7 +2,8 @@ import { parseGraph, pathTo, oneWayBudget, metres } from "./graph.js";
 import { ReachLayer } from "./reachLayer.js";
 import { buildGrid, isoline } from "./contour.js";
 import { rank as rankPlaces, INTENTS, neighbourCounts } from "./rank.js";
-import { WALK_SPEED, MAX_ONE_WAY_MIN, MAX_TOTAL_MIN, CENTER, BOUNDS } from "./config.js";
+import { WALK_SPEED, MAX_ONE_WAY_MIN, MAX_TOTAL_MIN, CENTER } from "./config.js";
+import { tilesNear, covered, parseTile, assemble, NEED_KM, LOAD_KM } from "./tiles.js";
 
 const CATS = {
   coffee: { label: "Coffee", color: "#a24c12", text: "#8a3f0c", glyph: "☕" },
@@ -39,10 +40,14 @@ const ui = {
   reachLine: $("reachLine"), results: $("results"), settings: $("settings"), query: $("query"),
   cats: $("cats"), list: $("list"), hint: $("hint"), toast: $("toast"), stats: $("stats"),
   rankNote: $("rankNote"), chip: $("chip"), chipText: $("chipText"), clear: $("clear"),
+  start: $("start"), startQuery: $("startQuery"), startList: $("startList"), startPicks: $("startPicks"),
+  startNote: $("startNote"), useLoc: $("useLoc"), fromPill: $("fromPill"), fromName: $("fromName"),
 };
 
 const state = {
   origin: CENTER.slice(),
+  started: false, // no start point until the person picks one
+  intro: 0, // > 0: grow the reach to this many minutes once the first result lands
   heading: 0, // compass bearing from origin to the handle, degrees
   total: 15, // minutes, fractional while dragging
   roundTrip: true,
@@ -57,6 +62,8 @@ const state = {
   selected: null,
 };
 
+let areas = [], manifest = null, loadedKeys = new Set(), reachBefore;
+const tileCache = new Map(); // key -> Promise<{ graph, places }>
 let map, layer, graph, places = [], requestId = 0, popup, originMarker, handle, handleEl;
 const worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
 
@@ -88,31 +95,26 @@ function bearingTo([lon1, lat1], [lon2, lat2]) {
 
 // ---------- boot ----------
 async function boot() {
-  const [buf, placesRaw] = await Promise.all([
-    fetch("public/data/graph.bin").then((r) => r.arrayBuffer()),
-    fetch("public/data/places.json").then((r) => r.json()),
+  const [man, areasRaw] = await Promise.all([
+    fetch("public/data/tiles.json").then((r) => r.json()),
+    fetch("public/data/areas.json").then((r) => r.json()).catch(() => []),
   ]);
-  graph = parseGraph(buf);
-  places = placesRaw.map(([name, cat, kind, node, lon, lat, off, cuisine = "", flags = 0], i) => ({
-    i, name, cat, kind, node, lon, lat, off, cuisine, flags,
-    generic: name.toLowerCase() === kind, // unnamed ATM, toilets...
-    text: `${name} ${kind} ${cat} ${cuisine}`.toLowerCase(),
-  }));
-  neighbourCounts(places).forEach((n, i) => (places[i].lively = n));
-  const ready = new Promise((r) => worker.addEventListener("message", (e) => e.data.type === "ready" && r()));
-  worker.postMessage({ type: "init", buffer: buf }, [buf]);
+  manifest = man;
+  areas = areasRaw.map(([name, kind, lon, lat]) => ({ name, kind, ll: [lon, lat], key: fold(name) }))
+    .filter((a) => covered(manifest, a.ll[0], a.ll[1]));
+  const B = manifest.bounds;
 
   map = new maplibregl.Map({
     container: "map",
     style: "https://tiles.openfreemap.org/styles/liberty",
     center: CENTER,
-    zoom: 15.2,
+    zoom: window.innerWidth <= 720 ? 12.2 : 12.9, // city overview until a start is picked
     pitch: 0,
     bearing: 0,
     minZoom: 12,
     maxZoom: 18.5,
     maxPitch: 78,
-    maxBounds: [[BOUNDS[0] - 0.08, BOUNDS[1] - 0.07], [BOUNDS[2] + 0.08, BOUNDS[3] + 0.07]],
+    maxBounds: [[B[0] - 0.08, B[1] - 0.07], [B[2] + 0.08, B[3] + 0.07]],
     attributionControl: { compact: true },
   });
 
@@ -127,11 +129,8 @@ async function boot() {
   setupControls();
   const narrow = window.innerWidth <= 720;
   state.heading = narrow ? -24 : 16; // straight up on phones, up and right on wide screens
-  await ready;
-  setOrigin(state.origin);
-  // load flat (few tiles), then tilt into the 3D view
-  map.easeTo({ pitch: PITCH_3D, bearing: -24, zoom: narrow ? 15.5 : 16.1, duration: 2200, easing: (x) => 1 - Math.pow(1 - x, 3) });
-  ui.hint.hidden = false;
+  setupStart();
+  await firstStart();
 }
 
 // ---------- pastel map ----------
@@ -187,8 +186,8 @@ function setupLayers() {
   const empty = { type: "FeatureCollection", features: [] };
   for (const id of ["contour", "contourFill", "contourInner", "route", "places"]) map.addSource(id, { type: "geojson", data: empty });
 
-  layer = new ReachLayer(graph, CENTER);
-  map.addLayer(layer, map.getLayer("building-3d") ? "building-3d" : firstSymbol);
+  // the street layer itself is added once the first tiles are loaded (installLayer)
+  reachBefore = map.getLayer("building-3d") ? "building-3d" : firstSymbol;
 
   // tinted fill under everything that sits on the ground
   map.addLayer({
@@ -276,8 +275,11 @@ function setupLayers() {
   }
   map.on("click", (e) => {
     if (e.defaultPrevented || justDragged) return;
+    const ll = [e.lngLat.lng, e.lngLat.lat];
+    if (!ui.start.hidden || !state.started) { startAt(ll, nearName(ll)); return; }
     if (!ui.settings.hidden || !ui.results.hidden) { closeSheets(); return; }
-    setOrigin([e.lngLat.lng, e.lngLat.lat]);
+    setOrigin(ll);
+    setFrom(nearName(ll), ll);
   });
 
   // grab the outline itself to resize
@@ -369,20 +371,88 @@ function endDrag() {
 }
 
 // ---------- origin & routing ----------
-function setOrigin(lngLat, { fly = false } = {}) {
+async function setOrigin(lngLat, { fly = false } = {}) {
   const id = ++requestId;
   state.origin = lngLat;
   originMarker.setLngLat(lngLat);
   clearSelection();
   if (fly) map.flyTo({ center: lngLat, zoom: Math.max(map.getZoom(), 15) });
+  try {
+    await ensureCoverage(lngLat);
+  } catch (err) {
+    console.error(err);
+    if (id === requestId) toast("Couldn't load the streets here. Check your connection and try again.");
+    return;
+  }
+  if (id !== requestId) return; // a newer start replaced this one while tiles loaded
   worker.postMessage({ type: "origin", id, lon: lngLat[0], lat: lngLat[1] });
+}
+
+// ---------- city tiles ----------
+function loadTile(key) {
+  if (!tileCache.has(key)) {
+    const [, , , count] = manifest.tiles[key];
+    const p = Promise.all([
+      fetch(`public/data/tiles/g_${key}.bin`).then((r) => { if (!r.ok) throw new Error(`tile ${key}: ${r.status}`); return r.arrayBuffer(); }),
+      count ? fetch(`public/data/tiles/p_${key}.json`).then((r) => r.json()) : [],
+    ]).then(([buf, rows]) => ({ graph: parseTile(buf), places: rows }));
+    p.catch(() => tileCache.delete(key)); // let a later try fetch it again
+    tileCache.set(key, p);
+  }
+  return tileCache.get(key);
+}
+
+// one load at a time, so quick taps can't leave the worker and the layer on different graphs
+let coverage = Promise.resolve();
+function ensureCoverage(ll) {
+  const run = coverage.then(() => loadAround(ll));
+  coverage = run.catch(() => {});
+  return run;
+}
+
+async function loadAround(ll) {
+  const need = tilesNear(manifest, ll[0], ll[1], NEED_KM);
+  if (graph && need.every((k) => loadedKeys.has(k))) return;
+  const want = tilesNear(manifest, ll[0], ll[1], LOAD_KM);
+  const slow = setTimeout(() => toast("Loading streets around here…"), 400);
+  try {
+    const parts = await Promise.all(want.map(loadTile));
+    const { buffer, toLocal } = assemble(parts.map((p) => p.graph));
+    graph = parseGraph(buffer);
+    const rows = [];
+    for (const p of parts) for (const r of p.places) { const node = toLocal(r[3]); if (node >= 0) rows.push([...r.slice(0, 3), node, ...r.slice(4)]); }
+    places = rows.map(([name, cat, kind, node, lon, lat, off, cuisine = "", flags = 0], i) => ({
+      i, name, cat, kind, node, lon, lat, off, cuisine, flags,
+      generic: name.toLowerCase() === kind, // unnamed ATM, toilets...
+      text: `${name} ${kind} ${cat} ${cuisine}`.toLowerCase(),
+    }));
+    neighbourCounts(places).forEach((n, i) => (places[i].lively = n));
+    const ready = new Promise((r) => {
+      const on = (e) => { if (e.data.type === "ready") { worker.removeEventListener("message", on); r(); } };
+      worker.addEventListener("message", on);
+    });
+    worker.postMessage({ type: "init", buffer }, [buffer]);
+    installLayer(ll);
+    loadedKeys = new Set(want);
+    await ready;
+  } finally {
+    clearTimeout(slow);
+    ui.toast.hidden = true;
+  }
+}
+
+function installLayer(center) {
+  if (layer) map.removeLayer(layer.id);
+  layer = new ReachLayer(graph, center);
+  map.addLayer(layer, reachBefore);
 }
 
 worker.addEventListener("message", (e) => {
   const msg = e.data;
   if (msg.id !== undefined && msg.id !== requestId) return; // stale
   if (msg.type === "outside") {
-    toast("Detour covers central Bengaluru for now. Tap a spot in the city centre.");
+    if (!state.started || state.intro) openStart("That spot is too far from a street we know. Pick an area or tap a spot on a road.");
+    else toast("That spot is too far from a street we know. Try a spot on a road.");
     return;
   }
   if (msg.type === "reach") {
@@ -396,6 +466,7 @@ worker.addEventListener("message", (e) => {
     const gridMs = performance.now() - t0;
     ui.stats.textContent = `Dijkstra: ${msg.settled.toLocaleString()} junctions in ${msg.ms.toFixed(0)} ms · contour grid ${gridMs.toFixed(0)} ms · ${layer.count.toLocaleString()} street segments on the GPU`;
     update();
+    if (state.intro) growTo(state.intro);
   }
 });
 
@@ -689,20 +760,178 @@ function setupControls() {
   $("compass").addEventListener("click", () => map.easeTo({ bearing: 0, duration: 600 }));
   $("dim").addEventListener("click", () => map.easeTo({ pitch: map.getPitch() > 5 ? 0 : PITCH_3D, duration: 700 }));
   $("recenter").addEventListener("click", fitReach);
-  $("locate").addEventListener("click", () => {
-    if (!navigator.geolocation) return toast("Location is not available in this browser.");
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const ll = [pos.coords.longitude, pos.coords.latitude];
-        const [w, s, e, n] = BOUNDS;
-        if (ll[0] < w || ll[0] > e || ll[1] < s || ll[1] > n) return toast("You look to be outside central Bengaluru. Tap the map to pick a spot.");
-        setOrigin(ll, { fly: true });
-      },
-      () => toast("Couldn't get your location. Tap the map to pick a spot."),
-      { enableHighAccuracy: true, timeout: 8000 },
-    );
-  });
+  $("locate").addEventListener("click", () => useMyLocation({ fromRail: true }));
   updateCompass();
+}
+
+// ---------- choosing where to start ----------
+const START_KEY = "detour.start";
+const PICKS = [
+  ["MG Road", [77.60679, 12.975526]], ["Indiranagar", [77.640467, 12.973291]], ["Koramangala", [77.624081, 12.935737]],
+  ["Jayanagar", [77.582423, 12.929273]], ["Whitefield", [77.749745, 12.969637]], ["Yelahanka", [77.596345, 13.100698]],
+];
+// spellings people use that the map spells differently
+const START_ALIASES = { "mg road": "mahatma gandhi road", malleshwaram: "malleswaram", "m g road": "mahatma gandhi road", ulsoor: "halasuru", "majestic": "kempegowda" };
+const fold = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+const inBounds = ([lon, lat]) => Boolean(manifest) && covered(manifest, lon, lat);
+const reduceMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const store = {
+  get() { try { return JSON.parse(localStorage.getItem(START_KEY)); } catch { return null; } },
+  set(v) { try { localStorage.setItem(START_KEY, JSON.stringify(v)); } catch {} },
+};
+
+function setupStart() {
+  ui.startPicks.innerHTML = PICKS.map(([name], i) => `<button type="button" data-pick="${i}">${name}</button>`).join("");
+  ui.startPicks.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pick]");
+    if (b) { const [name, ll] = PICKS[Number(b.dataset.pick)]; startAt(ll, name); }
+  });
+  ui.useLoc.addEventListener("click", () => useMyLocation());
+  ui.startQuery.addEventListener("input", renderStartList);
+  ui.startQuery.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { const first = ui.startList.querySelector("li[data-a]"); if (first) first.click(); }
+  });
+  ui.startList.addEventListener("click", (e) => {
+    const li = e.target.closest("li[data-a]");
+    if (li) { const a = startMatches[Number(li.dataset.a)]; startAt(a.ll, a.name); }
+  });
+  ui.fromPill.addEventListener("click", () => openStart());
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !ui.start.hidden && state.started) closeStart(); });
+}
+
+let startMatches = [];
+function renderStartList() {
+  let q = fold(ui.startQuery.value);
+  if (START_ALIASES[q]) q = START_ALIASES[q];
+  if (q.length < 2) { ui.startList.hidden = true; startMatches = []; return; }
+  const score = (key) => (key === q ? 0 : key.startsWith(q) ? 1 : key.includes(" " + q) ? 2 : key.includes(q) ? 3 : 9);
+  const fromAreas = areas.map((a) => ({ ...a, s: score(a.key) })).filter((a) => a.s < 9);
+  // named places too, so "third wave indiranagar" style searches work
+  const fromPlaces = q.length < 3 ? [] : places.filter((p) => !p.generic && fold(p.name).includes(q)).slice(0, 40)
+    .map((p) => ({ name: p.name, kind: p.kind, ll: [p.lon, p.lat], s: 4 + score(fold(p.name)) }));
+  startMatches = [...fromAreas, ...fromPlaces].sort((a, b) => a.s - b.s || a.name.length - b.name.length).slice(0, 6);
+  ui.startList.hidden = false;
+  ui.startList.innerHTML = startMatches.length
+    ? startMatches.map((a, i) => `<li data-a="${i}" tabindex="0"><b>${escapeHtml(a.name)}</b><small>${escapeHtml(a.kind)}</small></li>`).join("")
+    : `<li class="none">No match in Bengaluru. Try an area or metro station, or tap the map.</li>`;
+}
+
+function openStart(note = "") {
+  ui.start.hidden = false;
+  document.body.classList.add("picking");
+  closeSheets();
+  ui.startNote.textContent = note;
+  ui.startNote.hidden = !note;
+  ui.useLoc.disabled = false;
+  ui.useLoc.lastChild.textContent = " Use my location";
+  if (window.innerWidth > 720) setTimeout(() => ui.startQuery.focus(), 50);
+}
+function closeStart() {
+  ui.start.hidden = true;
+  document.body.classList.remove("picking");
+  ui.startQuery.value = "";
+  ui.startList.hidden = true;
+}
+
+// nearest named area, station or landmark within about 700 m
+function nearName(ll) {
+  let best = null, bd = 700;
+  for (const a of areas) {
+    if (a.kind === "Road" || a.kind === "Campus" || a.kind === "Bus station") continue;
+    const d = metres(ll[0], ll[1], a.ll[0], a.ll[1]);
+    if (d < bd) { bd = d; best = a; }
+  }
+  return best ? (bd < 250 ? best.name : `near ${best.name}`) : "Dropped pin";
+}
+
+function setFrom(name, ll, mine = false) {
+  ui.fromName.textContent = name;
+  ui.fromPill.hidden = false;
+  store.set({ name, ll, mine });
+}
+
+function startAt(ll, name, { mine = false, quiet = false } = {}) {
+  if (!inBounds(ll)) {
+    openStart("That's outside the area Detour covers for now (greater Bengaluru). Pick a spot below or tap the map.");
+    return;
+  }
+  const first = !state.started;
+  closeStart();
+  state.started = true;
+  document.body.classList.remove("unset");
+  setFrom(name, ll, mine);
+  // grow the reach out from nothing each time a start is chosen
+  state.intro = Math.round(state.total);
+  state.total = minTotal();
+  setOrigin(ll);
+  const narrow = window.innerWidth <= 720;
+  const view = { center: ll, zoom: narrow ? 15.5 : 16.1, pitch: PITCH_3D, bearing: -24 };
+  if (quiet || reduceMotion()) map.jumpTo(view);
+  else map.flyTo({ ...view, duration: first ? 2600 : 1600, essential: true, easing: (x) => 1 - Math.pow(1 - x, 3) });
+  if (first) {
+    let hinted = false;
+    try { hinted = localStorage.getItem("detour.hinted") === "1"; localStorage.setItem("detour.hinted", "1"); } catch {}
+    if (!hinted) setTimeout(() => { if (!state.dragging) ui.hint.hidden = false; }, 1800);
+  }
+}
+
+let growRaf = 0;
+function growTo(target) {
+  state.intro = 0;
+  cancelAnimationFrame(growRaf);
+  const from = state.total, t0 = performance.now(), ms = reduceMotion() ? 0 : 1300;
+  const step = (now) => {
+    if (state.dragging) return;
+    const k = ms ? Math.min(1, (now - t0) / ms) : 1;
+    state.total = from + (target - from) * (1 - Math.pow(1 - k, 3));
+    update();
+    if (k < 1) growRaf = requestAnimationFrame(step);
+    else { state.total = target; update(); }
+  };
+  growRaf = requestAnimationFrame(step);
+}
+
+function locate() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject({ code: 2 });
+    navigator.geolocation.getCurrentPosition((pos) => resolve([pos.coords.longitude, pos.coords.latitude]), reject,
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+  });
+}
+
+async function useMyLocation({ fromRail = false } = {}) {
+  const say = (msg) => (fromRail && state.started ? toast(msg) : openStart(msg));
+  if (!fromRail) { ui.useLoc.disabled = true; ui.useLoc.lastChild.textContent = " Finding you…"; }
+  try {
+    const ll = await locate();
+    if (!inBounds(ll)) return say("You look to be outside Bengaluru, which is all Detour covers for now. Pick a spot instead.");
+    startAt(ll, "Your location", { mine: true });
+  } catch (err) {
+    say(err && err.code === 1
+      ? "Location is blocked for this site. Allow it in your browser's site settings, or pick a spot instead."
+      : "Couldn't get your location. Pick a spot instead.");
+  } finally {
+    ui.useLoc.disabled = false;
+    ui.useLoc.lastChild.textContent = " Use my location";
+  }
+}
+
+async function geoGranted() {
+  try { return (await navigator.permissions.query({ name: "geolocation" })).state === "granted"; } catch { return false; }
+}
+
+// on load: reuse a location the person already allowed, else the last start, else ask
+async function firstStart() {
+  const saved = store.get();
+  const valid = saved && Array.isArray(saved.ll) && inBounds(saved.ll);
+  if ((!valid || saved.mine) && (await geoGranted())) {
+    try {
+      const ll = await locate();
+      if (inBounds(ll)) return startAt(ll, "Your location", { mine: true });
+    } catch {}
+  }
+  if (valid) return startAt(saved.ll, saved.name || "Last spot", { mine: false });
+  openStart();
 }
 
 function markPreset(btn) {

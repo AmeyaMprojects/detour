@@ -5,6 +5,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function open(browser, opts) {
   const ctx = await browser.newContext({ ...opts, locale: "en-GB" });
+  // start from MG Road so the shots skip the "Where are you starting from?" card
+  await ctx.addInitScript(() => localStorage.setItem("detour.start", JSON.stringify({ name: "MG Road", ll: [77.60679, 12.975526], mine: false })));
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.log("pageerror", e.message));
   await page.goto(URL, { waitUntil: "networkidle" });

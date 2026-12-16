@@ -5,17 +5,23 @@ Input: an OSM extract that covers Bangalore, e.g.
   https://download.openstreetmap.fr/extracts/asia/india/karnataka-latest.osm.pbf
 saved as scripts/.cache/pbf/karnataka.osm.pbf (or pass a path as the first arg).
 
-Writes:
-  public/data/graph.bin   compact CSR walking graph (see FORMAT below)
-  public/data/places.json places snapped to graph nodes
+Writes (the city is cut into square tiles so the app only downloads what is in walking range):
+  public/data/tiles.json        manifest: tile size, grid origin, bounds, per-tile id ranges
+  public/data/tiles/g_X_Y.bin   one tile of the walking graph (format below)
+  public/data/tiles/p_X_Y.json  places snapped to nodes in that tile
 
-FORMAT (little endian):
-  magic   4 bytes  b"DTR2"
+Nodes are numbered city-wide and grouped by tile, so each tile owns one
+contiguous range of global ids [start, start + n). Edges keep global ids, so
+the app can stitch any set of tiles back into one graph (src/tiles.js).
+
+TILE FORMAT (little endian):
+  magic   4 bytes  b"DTT1"
+  start   uint32   global id of this tile's first node
   n       uint32   node count
-  m       uint32   directed edge count (each street segment appears twice)
+  m       uint32   directed edge count out of this tile's nodes
   coords  float32[n*2]   lon, lat per node
-  offsets uint32[n+1]    CSR row offsets
-  targets uint32[m]      neighbour node index
+  offsets uint32[n+1]    CSR row offsets (local)
+  targets uint32[m]      neighbour node, global id
   costs   float32[m]     walking seconds along the edge
   kinds   uint8[m]       street character: 0 ordinary, 1 pleasant (footpath,
                          pedestrian, park path), 2 main road, 3 steps
@@ -37,9 +43,15 @@ ROOT = Path(__file__).resolve().parent.parent
 PBF = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "scripts" / ".cache" / "pbf" / "karnataka.osm.pbf"
 OUT = ROOT / "public" / "data"
 
-# south, west, north, east: MG Road, Indiranagar, Koramangala, Jayanagar,
-# Basavanagudi, Malleshwaram, Shivajinagar, Hebbal edge, HSR edge.
-BBOX = (12.900, 77.550, 13.020, 77.680)
+# south, west, north, east: greater Bengaluru, from Electronic City to Yelahanka
+# and from Kengeri to Whitefield.
+BBOX = (12.820, 77.440, 13.160, 77.800)
+TILE = 0.025  # degrees, about 2.8 km; the app loads tiles within walking range
+LON0, LAT0 = BBOX[1], BBOX[0]
+
+
+def tile_of(lon, lat):
+    return (int((lon - LON0) / TILE), int((lat - LAT0) / TILE))
 
 WALK_SPEED = 1.3  # m/s, about 4.7 km/h; keep in sync with src/config.js
 HIGHWAYS = set(
@@ -201,33 +213,52 @@ def write_graph(coords, adj):
     keep = set(best)
     print(f"largest component: {len(keep)} of {len(adj)} nodes")
 
-    # order nodes spatially (by row band) so neighbours sit close in memory
-    ids = sorted(keep, key=lambda i: (round(coords[i][1] * 200), coords[i][0]))
+    # group nodes by tile (each tile = one contiguous global id range), then by row band
+    ids = sorted(keep, key=lambda i: (tile_of(*coords[i]), round(coords[i][1] * 200), coords[i][0]))
     index = {osm_id: k for k, osm_id in enumerate(ids)}
-    offsets, targets, costs, kinds = array("I", [0]), array("I"), array("f"), array("B")
-    for osm_id in ids:
-        for v, (sec, sk) in adj[osm_id].items():
-            if v in index:
-                targets.append(index[v])
-                costs.append(sec)
-                kinds.append(sk)
-        offsets.append(len(targets))
-    flat = array("f", (c for i in ids for c in coords[i]))
-
-    n, m = len(ids), len(targets)
-    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "tiles").mkdir(parents=True, exist_ok=True)
+    for old in (OUT / "tiles").glob("*"):
+        old.unlink()
+    for old in ("graph.bin", "places.json"):
+        (OUT / old).unlink(missing_ok=True)
     assert sys.byteorder == "little"
-    with open(OUT / "graph.bin", "wb") as f:
-        f.write(b"DTR2")
-        f.write(struct.pack("<II", n, m))
-        for arr in (flat, offsets, targets, costs, kinds):
-            arr.tofile(f)
-    size = (OUT / "graph.bin").stat().st_size
-    print(f"graph.bin: {n} nodes, {m // 2} segments, {size / 1e6:.1f} MB")
-    return [coords[i] for i in ids]
+    tiles, total_m, i = {}, 0, 0
+    while i < len(ids):
+        t = tile_of(*coords[ids[i]])
+        j = i
+        while j < len(ids) and tile_of(*coords[ids[j]]) == t:
+            j += 1
+        offsets, targets, costs, kinds = array("I", [0]), array("I"), array("f"), array("B")
+        for osm_id in ids[i:j]:
+            for v, (sec, sk) in adj[osm_id].items():
+                if v in index:
+                    targets.append(index[v])
+                    costs.append(sec)
+                    kinds.append(sk)
+            offsets.append(len(targets))
+        flat = array("f", (c for k in ids[i:j] for c in coords[k]))
+        path = OUT / "tiles" / f"g_{t[0]}_{t[1]}.bin"
+        with open(path, "wb") as f:
+            f.write(b"DTT1")
+            f.write(struct.pack("<III", i, j - i, len(targets)))
+            for arr in (flat, offsets, targets, costs, kinds):
+                arr.tofile(f)
+        tiles[f"{t[0]}_{t[1]}"] = [i, j - i, path.stat().st_size, 0]
+        total_m += len(targets)
+        i = j
+    lons = [coords[k][0] for k in ids]
+    lats = [coords[k][1] for k in ids]
+    manifest = {
+        "v": 1, "tile": TILE, "lon0": LON0, "lat0": LAT0, "nodes": len(ids), "segments": total_m // 2,
+        "bounds": [round(min(lons), 4), round(min(lats), 4), round(max(lons), 4), round(max(lats), 4)],
+        "tiles": tiles,
+    }
+    size = sum(t[2] for t in tiles.values())
+    print(f"tiles: {len(tiles)} tiles, {len(ids)} nodes, {total_m // 2} segments, {size / 1e6:.1f} MB")
+    return [coords[k] for k in ids], manifest
 
 
-def write_places(node_coords, raw_places):
+def write_places(node_coords, raw_places, manifest):
     cell = 0.002
     grid = defaultdict(list)
     for k, (lon, lat) in enumerate(node_coords):
@@ -265,14 +296,22 @@ def write_places(node_coords, raw_places):
         cuisine = cuisine.replace("_", " ").replace(";", ", ").lower()
         places.append([name, cat, kind.replace("_", " "), node, round(lon, 6), round(lat, 6), round(dist), cuisine, flags])
 
-    (OUT / "places.json").write_text(json.dumps(places, ensure_ascii=False, separators=(",", ":")))
+    by_tile = defaultdict(list)
+    for p in places:
+        t = tile_of(*node_coords[p[3]])
+        by_tile[f"{t[0]}_{t[1]}"].append(p)
+    for key, rows in by_tile.items():
+        (OUT / "tiles" / f"p_{key}.json").write_text(json.dumps(rows, ensure_ascii=False, separators=(",", ":")))
+        manifest["tiles"][key][3] = len(rows)
     by_cat = defaultdict(int)
     for p in places:
         by_cat[p[1]] += 1
-    print(f"places.json: {len(places)} places {dict(by_cat)}")
+    print(f"places: {len(places)} in {len(by_tile)} tiles {dict(by_cat)}")
 
 
 if __name__ == "__main__":
     coords, adj, raw = read_pbf()
-    nodes = write_graph(coords, adj)
-    write_places(nodes, raw)
+    nodes, manifest = write_graph(coords, adj)
+    write_places(nodes, raw, manifest)
+    (OUT / "tiles.json").write_text(json.dumps(manifest, separators=(",", ":")))
+    print("tiles.json written")
