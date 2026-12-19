@@ -6,6 +6,8 @@
 
 [![Dragging the handle: every street you can reach turns cobalt as the walking time grows](docs/demo.gif)](docs/demo.mp4)
 
+[![The full 21-second demo: pick a time, drag the handle, search only what you can reach, pick a preset like lunch or a stroll](docs/demo-full.gif)](docs/demo.mp4)
+
 [Watch the 21-second demo with sound](docs/demo.mp4)
 
 Detour is a walking-time map of Bengaluru. Drag the handle out from where you are to set how long you have. Every street you can reach turns blue, and the search shows only places you can actually get to: a coffee between meetings, lunch, a pharmacy before a call.
